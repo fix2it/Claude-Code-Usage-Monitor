@@ -2,7 +2,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
@@ -142,24 +143,95 @@ where
     }
 }
 
-fn installed_oauth_clients() -> Vec<(String, String)> {
+type OAuthClients = Vec<(String, String)>;
+
+/// The OAuth clients found in an installed Antigravity binary, kept with the
+/// binary's size and modification time so an update is rescanned instead of
+/// reading the whole binary (about 200 MB) on every token refresh.
+struct CachedOAuthClients {
+    path: PathBuf,
+    stamp: FileStamp,
+    clients: OAuthClients,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+static CACHED_OAUTH_CLIENTS: Mutex<Option<CachedOAuthClients>> = Mutex::new(None);
+
+fn oauth_client_candidate_paths(
+    home: Option<PathBuf>,
+    local: Option<PathBuf>,
+    program_files: Option<PathBuf>,
+) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let local = PathBuf::from(local);
+    if let Some(home) = home {
+        paths.push(home.join(".gemini/bin/agy.exe"));
+    }
+    if let Some(local) = local {
         paths.push(local.join("Programs/Antigravity/resources/bin/language_server.exe"));
+        paths.push(local.join("Programs/Antigravity IDE/resources/bin/language_server.exe"));
         paths.push(local.join("agy/bin/agy.exe"));
     }
-    if let Some(program_files) = std::env::var_os("ProgramFiles") {
-        paths.push(
-            PathBuf::from(program_files).join("Antigravity/resources/bin/language_server.exe"),
-        );
+    if let Some(program_files) = program_files {
+        paths.push(program_files.join("Antigravity/resources/bin/language_server.exe"));
     }
-    for path in paths {
-        if let Ok(bytes) = fs::read(path) {
-            let clients = oauth_clients_from_binary(&bytes);
-            if !clients.is_empty() {
-                return clients;
-            }
+    paths
+}
+
+fn installed_oauth_clients() -> OAuthClients {
+    let home = crate::known_folders::home_dir()
+        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from));
+    let local = crate::known_folders::local_app_data_dir()
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from));
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    cached_oauth_clients(
+        &CACHED_OAUTH_CLIENTS,
+        &oauth_client_candidate_paths(home, local, program_files),
+    )
+}
+
+/// Returns the cached clients while their binary is unchanged; otherwise scans
+/// the candidates in order and caches the first binary that yields clients.
+fn cached_oauth_clients(
+    cache: &Mutex<Option<CachedOAuthClients>>,
+    candidates: &[PathBuf],
+) -> OAuthClients {
+    let Ok(mut cache) = cache.lock() else {
+        return Vec::new();
+    };
+    if let Some(cached) = cache.as_ref() {
+        if file_stamp(&cached.path).as_ref() == Some(&cached.stamp) {
+            return cached.clients.clone();
+        }
+    }
+    *cache = None;
+    for path in candidates {
+        let Some(stamp) = file_stamp(path) else {
+            continue;
+        };
+        let Ok(bytes) = fs::read(path) else {
+            continue;
+        };
+        let clients = oauth_clients_from_binary(&bytes);
+        if !clients.is_empty() {
+            *cache = Some(CachedOAuthClients {
+                path: path.clone(),
+                stamp,
+                clients: clients.clone(),
+            });
+            return clients;
         }
     }
     Vec::new()
@@ -1188,6 +1260,20 @@ mod auth_tests {
         assert_eq!(read_opencode_access_token(&path), None);
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&directory).unwrap();
+    }
+
+    #[test]
+    fn oauth_client_candidate_paths_include_user_gemini_agy_binary() {
+        let paths = oauth_client_candidate_paths(
+            Some(PathBuf::from(r"C:\Users\dev")),
+            Some(PathBuf::from(r"C:\Users\dev\AppData\Local")),
+            Some(PathBuf::from(r"C:\Program Files")),
+        );
+        assert!(paths.contains(&PathBuf::from(r"C:\Users\dev").join(".gemini/bin/agy.exe")));
+        assert!(paths.contains(
+            &PathBuf::from(r"C:\Users\dev\AppData\Local")
+                .join("Programs/Antigravity IDE/resources/bin/language_server.exe")
+        ));
     }
 
     #[test]
