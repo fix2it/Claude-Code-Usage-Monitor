@@ -253,10 +253,12 @@ fn account_settings(
         ui.label(language.text("Themes use the default account unless they specify an account. Custom themes can display multiple accounts."));
         changed |= default_account_picker(ui, accounts, language);
         let mut remove = None;
+        // The last account stays: without one, the provider polls nothing.
+        let removable = accounts.profiles.len() > 1;
         for (index, profile) in accounts.profiles.iter_mut().enumerate() {
             ui.push_id(profile.id.clone(), |ui| {
                 let mut remove_clicked = false;
-                changed |= profile_editor(ui, provider, profile, owner, language, &mut remove_clicked);
+                changed |= profile_editor(ui, provider, profile, owner, language, removable, &mut remove_clicked);
                 if remove_clicked { remove = Some(index); }
                 profile_status(ui, provider, profile, provider_enabled, data, language);
             });
@@ -312,6 +314,7 @@ fn profile_editor(
     profile: &mut AccountProfile,
     owner: isize,
     language: LanguageId,
+    removable: bool,
     remove_clicked: &mut bool,
 ) -> bool {
     let mut changed = false;
@@ -326,7 +329,10 @@ fn profile_editor(
                 .hint_text(language.text("Account name")),
         );
         changed |= name.lost_focus();
-        if ui.button(language.text("Remove")).clicked() {
+        if ui
+            .add_enabled(removable, egui::Button::new(language.text("Remove")))
+            .clicked()
+        {
             *remove_clicked = true;
         }
     });
