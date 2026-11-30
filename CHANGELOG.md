@@ -6,6 +6,20 @@ changes grouped into Added, Changed, Fixed, and Removed where applicable.
 
 ## [Unreleased]
 
+## [2.23.608] - 2026-11-30
+
+### Fixed
+
+- A Claude account whose usage endpoint is rate limited (HTTP 429) now shows its real session and weekly usage from the Messages API headers instead of an error for the length of the ban.
+- Cursor sign-ins stored with Cursor's encrypted token storage (`cursor-safe-storage:v1:`) are read again instead of reporting no session (from upstream #246).
+- Antigravity token refresh finds the CLI under `~/.gemini/bin` and the Antigravity IDE install, and no longer rereads the ~200 MB binary on every refresh unless it changed (from upstream v2.26.0).
+- The last Claude Code or Codex account can no longer be removed, and an account added when none is monitored starts monitored and selected (from upstream #243).
+- Native calls now check the buffer sizes, alignment, string termination and thread affinity their safety relied on (from upstream v2.26.0).
+
+### Changed
+
+- Updated `cookie` to 0.18.3 (RUSTSEC-2026-0594), `ureq` to 3.5.2 and `lucide-icons` to 1.78.0.
+
 ## [2.23.607] - 2026-11-21
 
 ### Fixed
