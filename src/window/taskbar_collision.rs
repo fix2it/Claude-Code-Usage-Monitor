@@ -156,13 +156,15 @@ fn occupies_space(role: UIA_CONTROLTYPE_ID) -> bool {
     .contains(&role)
 }
 
-struct ComApartment;
+/// Initializes COM on this thread until dropped. The raw pointer marker keeps
+/// the guard on its thread, so CoUninitialize runs where CoInitializeEx did.
+struct ComApartment(std::marker::PhantomData<*const ()>);
 impl ComApartment {
     fn new() -> windows::core::Result<Self> {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         }
-        Ok(Self)
+        Ok(Self(std::marker::PhantomData))
     }
 }
 impl Drop for ComApartment {

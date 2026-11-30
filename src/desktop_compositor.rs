@@ -160,6 +160,10 @@ pub fn present(hwnd: HWND, rendered: &RenderedTheme) -> Result<(), String> {
     if rendered.width == 0 || rendered.height == 0 {
         return Err("desktop surface has no pixels".into());
     }
+    // The D3D upload reads `width * height` pixels from `rendered.pixels`.
+    if rendered.pixels.len() < rendered.width as usize * rendered.height as usize {
+        return Err("desktop surface pixels do not fill its size".into());
+    }
     let result = PRESENTERS.with(|presenters| {
         let mut presenters = presenters.borrow_mut();
         let key = hwnd.0 as isize;
@@ -212,6 +216,19 @@ pub fn clear() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rejects_pixels_that_do_not_fill_the_surface() {
+        let rendered = crate::theme_engine::RenderedTheme {
+            width: 2,
+            height: 2,
+            pixels: vec![0; 3],
+            warnings: Vec::new(),
+        };
+        let error = super::present(windows::Win32::Foundation::HWND::default(), &rendered)
+            .unwrap_err();
+        assert!(error.contains("do not fill"), "{error}");
+    }
+
     #[test]
     fn failed_present_evicts_the_cached_presenter() {
         let mut evicted = false;

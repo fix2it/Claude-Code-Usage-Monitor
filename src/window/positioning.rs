@@ -471,7 +471,10 @@ pub(super) fn render_custom_window(
             ReleaseDC(None, screen_dc);
             return;
         };
-        let window_pixels = std::slice::from_raw_parts_mut(bits, rendered.pixels.len());
+        let window_pixels = std::slice::from_raw_parts_mut(
+            bits,
+            rendered.width as usize * rendered.height as usize,
+        );
         for (target, source) in window_pixels.iter_mut().zip(&rendered.pixels) {
             // Windows normally lets mouse input pass through zero-alpha pixels in
             // layered windows. A nearly transparent pixel keeps the full surface

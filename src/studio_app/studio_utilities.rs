@@ -18,7 +18,8 @@ pub(super) fn language_name(language: LanguageId, code: &str) -> &str {
 }
 pub(super) fn choose_file(owner: isize, title: &str, filter: &str) -> Option<PathBuf> {
     let mut file = [0u16; 32768];
-    let filter: Vec<u16> = filter.encode_utf16().collect();
+    // The filter list ends at an empty entry; terminate it whatever the caller passed.
+    let filter: Vec<u16> = filter.encode_utf16().chain([0, 0]).collect();
     let title: Vec<u16> = format!("{title}\0").encode_utf16().collect();
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,

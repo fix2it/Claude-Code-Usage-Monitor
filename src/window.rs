@@ -1369,14 +1369,15 @@ fn read_startup_command() -> Option<String> {
             return None;
         }
 
-        // Read the value
-        let mut buf = vec![0u8; data_size as usize];
+        // Read the value into a u16 buffer, so the UTF-16 view is aligned.
+        let mut buf = vec![0u16; (data_size as usize).div_ceil(2)];
+        data_size = (buf.len() * 2) as u32;
         let result = RegQueryValueExW(
             hkey,
             PCWSTR::from_raw(key_name.as_ptr()),
             None,
             None,
-            Some(buf.as_mut_ptr()),
+            Some(buf.as_mut_ptr().cast()),
             Some(&mut data_size),
         );
         let _ = RegCloseKey(hkey);
@@ -1385,8 +1386,7 @@ fn read_startup_command() -> Option<String> {
         }
 
         // Convert the registry value (UTF-16) to a string
-        let wide_slice =
-            std::slice::from_raw_parts(buf.as_ptr() as *const u16, data_size as usize / 2);
+        let wide_slice = &buf[..(data_size as usize / 2).min(buf.len())];
         Some(
             String::from_utf16_lossy(wide_slice)
                 .trim_end_matches('\0')
