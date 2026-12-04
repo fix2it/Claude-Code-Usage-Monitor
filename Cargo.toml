@@ -34,7 +34,7 @@ egui-winit = { version = "0.37", default-features = false, features = ["clipboar
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
 [dependencies.windows]
-version = "0.62"
+version = "0.101"
 features = [
     "Win32_Foundation",
     "Win32_Globalization",
