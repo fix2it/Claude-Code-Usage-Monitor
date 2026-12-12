@@ -5,6 +5,23 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    ignore:
+      # windows >0.62 breaks compatibility with vendor/egui-directx11 (0.62.2) and Win32/COM APIs.
+      - dependency-name: windows
+        versions: [">= 0.63.0"]
+      # egui/eframe >0.37 requires updating vendor/egui-directx11 and reapplying vendor/egui-winit/PATCH.md.
+      - dependency-name: eframe
+        versions: [">= 0.38.0"]
+      - dependency-name: epaint_default_fonts
+        versions: [">= 0.38.0"]
+      - dependency-name: egui*
+        versions: [">= 0.38.0"]
+      - dependency-name: epaint*
+        versions: [">= 0.38.0"]
+      - dependency-name: emath
+        versions: [">= 0.38.0"]
+      - dependency-name: ecolor
+        versions: [">= 0.38.0"]
     groups:
       # Keep the closely coupled GUI crates together. The local egui-winit
       # patch still needs manual review; see docs/dependency-security.md.
