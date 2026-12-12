@@ -6440,8 +6440,9 @@ fn split_claude_pools_use_single_pool_rows_and_independent_mode() {
         let runtime = dual_fable_runtime()
             .with_pool_layouts(combined, true, true)
             .with_widget_mode_phase("claude_x", 2.0);
-        let context =
+        let mut context =
             DataContext::from_usage_with_runtime(Some(&data), &Canvas::default(), runtime);
+        context.insert("system.dark", 1.0);
         assert_eq!(
             widget_count(Some(&data), runtime),
             if combined { 2 } else { 2 }
@@ -6497,8 +6498,9 @@ fn split_claude_pools_use_single_pool_rows_and_independent_mode() {
     for (main, x) in [(None, Some(70.0)), (Some(20.0), None)] {
         let data = dual_fable_data(main, x);
         let runtime = dual_fable_runtime().with_pool_layouts(false, true, true);
-        let context =
+        let mut context =
             DataContext::from_usage_with_runtime(Some(&data), &Canvas::default(), runtime);
+        context.insert("system.dark", 1.0);
         assert_eq!(
             context.get("claude.model.fable.available"),
             Some(main.is_some() as u8 as f64)
@@ -6545,8 +6547,9 @@ fn split_codex_pools_keep_their_data_and_independent_modes() {
             .with_codex_state(false, true, true, 0.0)
             .with_pool_layouts(true, combined, true)
             .with_widget_mode_phase("codex_x", 2.0);
-        let context =
+        let mut context =
             DataContext::from_usage_with_runtime(Some(&data), &Canvas::default(), runtime);
+        context.insert("system.dark", 1.0);
         assert_eq!(
             widget_count(Some(&data), runtime),
             if combined { 1 } else { 2 }
@@ -6849,8 +6852,9 @@ fn split_agy_pools_keep_their_data_and_modes() {
     let data = split_agy_data();
     for (a, o) in SPLIT_AGY_EXTERNAL_CASES {
         let runtime = split_agy_pool_runtime(a, o, false);
-        let context =
+        let mut context =
             DataContext::from_usage_with_runtime(Some(&data), &Canvas::default(), runtime);
+        context.insert("system.dark", 1.0);
         assert_eq!(
             context.get("antigravity.gemini.session.percentage"),
             Some(10.0)
@@ -7311,8 +7315,9 @@ fn agy_external_widget_stays_hidden_without_pool_o_or_with_external_models_off()
     for (external, pool_o) in [(true, false), (false, true), (false, false)] {
         let data = agy_data_with_pool_o(Ok(agy_pool_fixture(70.0, Some(55.0))));
         let runtime = agy_runtime(external, pool_o);
-        let context =
+        let mut context =
             DataContext::from_usage_with_runtime(Some(&data), &Canvas::default(), runtime);
+        context.insert("system.dark", 1.0);
         assert_eq!(context.get("display.agy_split"), Some(0.0));
         assert_eq!(evaluate(&container.render.0, &context).ok(), Some(0.0));
         assert_eq!(widget_count(Some(&data), runtime), 1);
@@ -7532,8 +7537,9 @@ fn agy_widgets_follow_the_shared_adaptive_size_rules() {
         (true, true, 2.0),
     ] {
         let runtime = agy_runtime(external, pool_o);
-        let context =
+        let mut context =
             DataContext::from_usage_with_runtime(Some(&data), &Canvas::default(), runtime);
+        context.insert("system.dark", 1.0);
         assert_eq!(context.get("display.widget_count"), Some(widgets));
         assert!(segments(&context) <= 5.0);
         assert_eq!(segments(&context), (10.0 / widgets).ceil().min(5.0));

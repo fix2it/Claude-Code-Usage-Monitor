@@ -94,6 +94,15 @@ impl RetryAfter {
         request: Request<SendBody>,
         send: impl FnOnce(Request<SendBody>) -> Result<HttpResponse, ureq::Error>,
     ) -> Result<HttpResponse, ureq::Error> {
+        self.handle_with_now(request, Instant::now, send)
+    }
+
+    fn handle_with_now(
+        &self,
+        request: Request<SendBody>,
+        now_fn: impl Fn() -> Instant,
+        send: impl FnOnce(Request<SendBody>) -> Result<HttpResponse, ureq::Error>,
+    ) -> Result<HttpResponse, ureq::Error> {
         // Host and path only: queries and headers can carry account data.
         let target = format!(
             "{} {}{}",
@@ -108,7 +117,7 @@ impl RetryAfter {
         }
         let key = request_key(&request);
         let manual_probe = {
-            let now = Instant::now();
+            let now = now_fn();
             let mut cooldowns = self.cooldowns.lock().unwrap_or_else(|e| e.into_inner());
             cooldowns.retain(|_, cooldown| !cooldown.remaining(now).is_zero());
             if let Some(cooldown) = cooldowns.get_mut(&key) {
@@ -149,7 +158,7 @@ impl RetryAfter {
                 // manual refreshes, which can bypass the poll retry timer.
                 .or_else(|| (status.as_u16() == 429).then_some(DEFAULT_RATE_LIMIT_DELAY))
             {
-                let received = Instant::now();
+                let received = now_fn();
                 let mut cooldowns = self.cooldowns.lock().unwrap_or_else(|e| e.into_inner());
                 let cooldown = cooldowns.entry(key).or_insert(Cooldown {
                     received,
@@ -288,9 +297,14 @@ mod tests {
                 future.as_str(),
             ] {
                 let state = RetryAfter::default();
-                let started = Instant::now();
+                let clock = Cell::new(Instant::now());
+                let started = clock.get();
                 state
-                    .handle(request("first"), |_| Ok(response(status, Some(header))))
+                    .handle_with_now(
+                        request("first"),
+                        || clock.get(),
+                        |_| Ok(response(status, Some(header))),
+                    )
                     .unwrap();
                 let key = request_key(&request("first"));
                 let cooldown = state.cooldowns.lock().unwrap()[&key];
@@ -300,22 +314,26 @@ mod tests {
                     900_000
                 );
                 assert!(matches!(
-                    state.handle(request("first"), |_| panic!("sent during cooldown")),
+                    state.handle_with_now(
+                        request("first"),
+                        || clock.get(),
+                        |_| panic!("sent during cooldown"),
+                    ),
                     Err(ureq::Error::StatusCode(code)) if code == status
                 ));
 
                 // Advance the cooldown's age without sleeping or restarting.
-                {
-                    let mut cooldowns = state.cooldowns.lock().unwrap();
-                    cooldowns.get_mut(&key).unwrap().received =
-                        Instant::now() - Duration::from_secs(900);
-                }
+                clock.set(clock.get() + Duration::from_secs(900));
                 let mut sent = false;
                 state
-                    .handle(request("first"), |_| {
-                        sent = true;
-                        Ok(response(200, None))
-                    })
+                    .handle_with_now(
+                        request("first"),
+                        || clock.get(),
+                        |_| {
+                            sent = true;
+                            Ok(response(200, None))
+                        },
+                    )
                     .unwrap();
                 assert!(sent, "request must resume after the capped delay");
                 assert!(state.cooldowns.lock().unwrap().is_empty());
@@ -345,50 +363,55 @@ mod tests {
     #[test]
     fn manual_refresh_waits_a_minute_then_probes_and_clears_on_success() {
         let state = RetryAfter::default();
+        let clock = Cell::new(Instant::now());
         let key = request_key(&request("first"));
         state
-            .handle(request("first"), |_| Ok(response(429, Some("900"))))
+            .handle_with_now(
+                request("first"),
+                || clock.get(),
+                |_| Ok(response(429, Some("900"))),
+            )
             .unwrap();
-        state
-            .cooldowns
-            .lock()
-            .unwrap()
-            .get_mut(&key)
-            .unwrap()
-            .received = Instant::now() - Duration::from_secs(59);
+        clock.set(clock.get() + Duration::from_secs(59));
         assert!(matches!(
-            with_manual_refresh(true, || state.handle(request("first"), |_| {
-                panic!("manual refresh sent within the first minute")
-            })),
+            with_manual_refresh(true, || state.handle_with_now(
+                request("first"),
+                || clock.get(),
+                |_| { panic!("manual refresh sent within the first minute") },
+            )),
             Err(ureq::Error::StatusCode(429))
         ));
 
-        state
-            .cooldowns
-            .lock()
-            .unwrap()
-            .get_mut(&key)
-            .unwrap()
-            .received = Instant::now() - Duration::from_secs(61);
+        clock.set(clock.get() + Duration::from_secs(2));
         assert!(matches!(
-            state.handle(request("first"), |_| panic!(
-                "automatic poll bypassed cooldown"
-            )),
+            state.handle_with_now(
+                request("first"),
+                || clock.get(),
+                |_| panic!("automatic poll bypassed cooldown"),
+            ),
             Err(ureq::Error::StatusCode(429))
         ));
         let mut sent = 0;
         with_manual_refresh(true, || {
             state
-                .handle(request("first"), |_| {
-                    sent += 1;
-                    Ok(response(200, None))
-                })
+                .handle_with_now(
+                    request("first"),
+                    || clock.get(),
+                    |_| {
+                        sent += 1;
+                        Ok(response(200, None))
+                    },
+                )
                 .unwrap();
         });
         assert_eq!(sent, 1);
         assert!(!state.cooldowns.lock().unwrap().contains_key(&key));
         assert!(state
-            .handle(request("first"), |_| Ok(response(200, None)))
+            .handle_with_now(
+                request("first"),
+                || clock.get(),
+                |_| Ok(response(200, None))
+            )
             .is_ok());
     }
 
@@ -403,20 +426,23 @@ mod tests {
                 Some(future.as_str()),
             ] {
                 let state = RetryAfter::default();
+                let clock = Cell::new(Instant::now());
                 let key = request_key(&request("first"));
                 state
-                    .handle(request("first"), |_| Ok(response(status, Some("900"))))
+                    .handle_with_now(
+                        request("first"),
+                        || clock.get(),
+                        |_| Ok(response(status, Some("900"))),
+                    )
                     .unwrap();
-                state
-                    .cooldowns
-                    .lock()
-                    .unwrap()
-                    .get_mut(&key)
-                    .unwrap()
-                    .received = Instant::now() - Duration::from_secs(61);
+                clock.set(clock.get() + Duration::from_secs(61));
                 let original = state.cooldowns.lock().unwrap()[&key];
                 with_manual_refresh(true, || {
-                    let result = state.handle(request("first"), |_| Ok(response(status, header)));
+                    let result = state.handle_with_now(
+                        request("first"),
+                        || clock.get(),
+                        |_| Ok(response(status, header)),
+                    );
                     assert_eq!(result.unwrap().status().as_u16(), status);
                     let after_probe = state.cooldowns.lock().unwrap()[&key];
                     assert_eq!(
@@ -426,42 +452,46 @@ mod tests {
                     assert_eq!(after_probe.delay, original.delay);
                     assert!(after_probe.last_probe.is_some());
                     assert!(matches!(
-                        state.handle(request("first"), |_| panic!("repeated manual probe")),
+                        state.handle_with_now(
+                            request("first"),
+                            || clock.get(),
+                            |_| panic!("repeated manual probe"),
+                        ),
                         Err(ureq::Error::StatusCode(code)) if code == status
                     ));
                 });
                 assert!(matches!(
-                    state.handle(request("first"), |_| panic!("automatic poll bypassed cooldown")),
+                    state.handle_with_now(
+                        request("first"),
+                        || clock.get(),
+                        |_| panic!("automatic poll bypassed cooldown"),
+                    ),
                     Err(ureq::Error::StatusCode(code)) if code == status
                 ));
                 assert!(state.cooldowns.lock().unwrap().contains_key(&key));
                 // After a minute, another manual probe is allowed, while the
                 // original automatic deadline still permits recovery on expiry.
-                state
-                    .cooldowns
-                    .lock()
-                    .unwrap()
-                    .get_mut(&key)
-                    .unwrap()
-                    .last_probe = Some(Instant::now() - Duration::from_secs(61));
+                clock.set(clock.get() + Duration::from_secs(61));
                 with_manual_refresh(true, || {
                     state
-                        .handle(request("first"), |_| Ok(response(status, header)))
+                        .handle_with_now(
+                            request("first"),
+                            || clock.get(),
+                            |_| Ok(response(status, header)),
+                        )
                         .unwrap();
                 });
                 assert_eq!(
                     state.cooldowns.lock().unwrap()[&key].received,
                     original.received
                 );
-                state
-                    .cooldowns
-                    .lock()
-                    .unwrap()
-                    .get_mut(&key)
-                    .unwrap()
-                    .received = Instant::now() - MAX_RETRY_AFTER;
+                clock.set(original.received + MAX_RETRY_AFTER);
                 assert!(state
-                    .handle(request("first"), |_| Ok(response(200, None)))
+                    .handle_with_now(
+                        request("first"),
+                        || clock.get(),
+                        |_| Ok(response(200, None)),
+                    )
                     .is_ok());
                 assert!(state.cooldowns.lock().unwrap().is_empty());
             }
@@ -471,23 +501,27 @@ mod tests {
     #[test]
     fn disconnected_manual_probe_preserves_deadline_and_probe_throttle() {
         let state = RetryAfter::default();
+        let clock = Cell::new(Instant::now());
         let key = request_key(&request("first"));
         state
-            .handle(request("first"), |_| Ok(response(429, Some("900"))))
+            .handle_with_now(
+                request("first"),
+                || clock.get(),
+                |_| Ok(response(429, Some("900"))),
+            )
             .unwrap();
-        state
-            .cooldowns
-            .lock()
-            .unwrap()
-            .get_mut(&key)
-            .unwrap()
-            .received = Instant::now() - Duration::from_secs(61);
+        clock.set(clock.get() + Duration::from_secs(61));
         let original = state.cooldowns.lock().unwrap()[&key];
         with_manual_refresh(true, || {
             assert!(matches!(
-                state.handle(request("first"), |_| Err(ureq::Error::Io(
-                    std::io::Error::new(std::io::ErrorKind::ConnectionReset, "disconnected probe")
-                ))),
+                state.handle_with_now(
+                    request("first"),
+                    || clock.get(),
+                    |_| Err(ureq::Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionReset,
+                        "disconnected probe",
+                    ))),
+                ),
                 Err(ureq::Error::Io(_))
             ));
             let after_probe = state.cooldowns.lock().unwrap()[&key];
@@ -495,7 +529,11 @@ mod tests {
             assert_eq!(after_probe.delay, original.delay);
             assert!(after_probe.last_probe.is_some());
             assert!(matches!(
-                state.handle(request("first"), |_| panic!("repeated disconnected probe")),
+                state.handle_with_now(
+                    request("first"),
+                    || clock.get(),
+                    |_| panic!("repeated disconnected probe"),
+                ),
                 Err(ureq::Error::StatusCode(429))
             ));
         });
@@ -545,9 +583,14 @@ mod tests {
             Some("Sun, 06 Nov 1994 08:49:37 GMT"),
         ] {
             let state = RetryAfter::default();
-            let started = Instant::now();
+            let clock = Cell::new(Instant::now());
+            let started = clock.get();
             state
-                .handle(request("first"), |_| Ok(response(429, header)))
+                .handle_with_now(
+                    request("first"),
+                    || clock.get(),
+                    |_| Ok(response(429, header)),
+                )
                 .unwrap();
             let key = request_key(&request("first"));
             let cooldown = state.cooldowns.lock().unwrap()[&key];
@@ -558,24 +601,28 @@ mod tests {
             );
             for manual in [false, true] {
                 assert!(matches!(
-                    with_manual_refresh(manual, || state.handle(request("first"), |_| {
-                        panic!("sent during fallback cooldown")
-                    })),
+                    with_manual_refresh(manual, || state.handle_with_now(
+                        request("first"),
+                        || clock.get(),
+                        |_| { panic!("sent during fallback cooldown") },
+                    )),
                     Err(ureq::Error::StatusCode(429))
                 ));
             }
             assert!(state
-                .handle(request("second"), |_| Ok(response(200, None)))
+                .handle_with_now(
+                    request("second"),
+                    || clock.get(),
+                    |_| Ok(response(200, None)),
+                )
                 .is_ok());
-            state
-                .cooldowns
-                .lock()
-                .unwrap()
-                .get_mut(&key)
-                .unwrap()
-                .received = Instant::now() - DEFAULT_RATE_LIMIT_DELAY;
+            clock.set(clock.get() + DEFAULT_RATE_LIMIT_DELAY);
             assert!(state
-                .handle(request("first"), |_| Ok(response(200, None)))
+                .handle_with_now(
+                    request("first"),
+                    || clock.get(),
+                    |_| Ok(response(200, None)),
+                )
                 .is_ok());
             assert!(state.cooldowns.lock().unwrap().is_empty());
         }
